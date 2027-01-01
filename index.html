@@ -1,0 +1,660 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Акустический рой из 28 дронов — интерактивная симуляция</title>
+<style>
+  :root {
+    --bg: #0f172a;
+    --panel: #1e293b;
+    --border: #334155;
+    --text: #f8fafc;
+    --muted: #94a3b8;
+    --accent: #38bdf8;
+    --danger: #f43f5e;
+    --warn: #facc15;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    display: flex;
+    flex-direction: column;
+    min-height: 100vh;
+  }
+  header {
+    padding: 14px 24px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+  }
+  header h1 { font-size: 18px; font-weight: 700; color: var(--text); }
+  header p { font-size: 12.5px; color: var(--muted); margin-top: 2px; }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  button, select {
+    background: #334155;
+    color: var(--text);
+    border: 1px solid #475569;
+    padding: 7px 13px;
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    font-family: inherit;
+  }
+  button:hover, select:hover { background: #475569; }
+  button.primary { background: #0284c7; border-color: #38bdf8; }
+  button.primary:hover { background: #0369a1; }
+  button.wave { background: #be123c; border-color: #fb7185; }
+  button.wave:hover { background: #9f1239; }
+  .main { display: flex; flex: 1; flex-wrap: wrap; gap: 16px; padding: 16px; }
+  .canvas-wrap {
+    flex: 1 1 650px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    position: relative;
+    overflow: hidden;
+    min-height: 520px;
+  }
+  canvas#sim { width: 100%; height: 100%; display: block; cursor: grab; }
+  canvas#sim:active { cursor: grabbing; }
+  .hint {
+    position: absolute;
+    bottom: 12px;
+    left: 14px;
+    right: 14px;
+    background: rgba(15, 23, 42, 0.86);
+    border: 1px solid var(--border);
+    padding: 6px 11px;
+    border-radius: 6px;
+    font-size: 11.5px;
+    color: var(--muted);
+    pointer-events: none;
+    line-height: 1.45;
+  }
+  .sidebar { flex: 0 0 340px; display: flex; flex-direction: column; gap: 14px; }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
+  .card h2 { font-size: 14px; font-weight: 700; margin-bottom: 10px; color: #e2e8f0; }
+  .stat-row { display: flex; justify-content: space-between; gap: 10px; font-size: 12.5px; padding: 4px 0; border-bottom: 1px solid rgba(51, 65, 85, 0.5); }
+  .stat-row:last-of-type { border-bottom: none; }
+  .stat-val { font-weight: 700; color: var(--accent); white-space: nowrap; }
+  .stat-val.warn { color: var(--warn); }
+  .stat-val.bad { color: var(--danger); }
+  .slider-group { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+  .slider-group label { font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; gap: 8px; }
+  input[type=range] { width: 100%; accent-color: var(--accent); }
+  canvas#spectrum { width: 100%; height: 155px; background: #0f172a; border-radius: 8px; border: 1px solid var(--border); display: block; }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .badge { font-size: 11px; font-weight: 700; padding: 3px 7px; border-radius: 5px; color: #fff; }
+  .note { font-size: 11px; color: var(--muted); margin-top: 8px; line-height: 1.45; }
+  .panel-text { font-size: 11.5px; color: var(--muted); margin-bottom: 8px; line-height: 1.45; }
+  @media (max-width: 900px) { .sidebar { flex: 1 1 100%; } }
+</style>
+</head>
+<body>
+
+<header>
+  <div>
+    <h1>Акустический рой из 28 дронов (7 каналов, без радиосвязи)</h1>
+    <p>Строй с шагом d · канал по позиции или Listen-Before-Talk · волновая команда · возврат по последнему услышанному пеленгу</p>
+  </div>
+  <div class="controls">
+    <select id="mode" title="Способ назначения канала">
+      <option value="pos">Канал по позиции (раскраска Избелла)</option>
+      <option value="lbt">Listen-Before-Talk (жадный выбор)</option>
+    </select>
+    <button class="primary" onclick="scatterDrones()">Перемешать (хаос)</button>
+    <button class="wave" onclick="triggerWave()">Запустить волну команды</button>
+    <button onclick="pullOutOne()">Отвести 1 дрон (тест возврата)</button>
+  </div>
+</header>
+
+<div class="main">
+  <div class="canvas-wrap">
+    <canvas id="sim"></canvas>
+    <div class="hint">
+      Клик — выбрать дрон · перетаскивание — сдвинуть.
+      Упрощения симуляции: дальность до слышимого соседа и общая система координат считаются точными; биения, доплер и ширина линии не моделируются.
+    </div>
+  </div>
+
+  <div class="sidebar">
+    <div class="card">
+      <h2>Телеметрия роя</h2>
+      <div class="stat-row"><span>Каналы назначаются:</span><span class="stat-val" id="st-mode">по позиции</span></div>
+      <div class="stat-row"><span id="lbl-conflicts">Конфликты: сейчас · за 5 с (один канал ближе 1,29·d):</span><span class="stat-val" id="st-conflicts">0 · за 5 с: 0</span></div>
+      <div class="stat-row"><span>Слышат хотя бы одного соседа:</span><span class="stat-val" id="st-hear">28 / 28</span></div>
+      <div class="stat-row"><span>Связность (доля в наибольшей связной группе):</span><span class="stat-val" id="st-conn">100%</span></div>
+      <div class="stat-row"><span>Возврат при потере сигнала:</span><span class="stat-val" id="st-recover">—</span></div>
+      <div class="stat-row"><span>Охват последней волны:</span><span class="stat-val" id="st-wave">—</span></div>
+
+      <div class="slider-group">
+        <label><span>Дальность слышимости:</span><span id="lbl-range">145 px</span></label>
+        <input type="range" id="rng-hear" min="95" max="220" value="145">
+      </div>
+      <div class="slider-group">
+        <label><span>Фоновый шум среды:</span><span id="lbl-noise">Слабый (0.08)</span></label>
+        <input type="range" id="rng-noise" min="2" max="45" value="8">
+      </div>
+      <div class="slider-group">
+        <label><span>Ошибка позиционирования:</span><span id="lbl-perr">0 px (0·d)</span></label>
+        <input type="range" id="rng-perr" min="0" max="30" value="0">
+      </div>
+      <div class="slider-group">
+        <label><span>Радиус конфликта:</span><span id="lbl-conf">1,29·d ≈ 88 px</span></label>
+        <input type="range" id="rng-conf" min="100" max="265" value="129">
+      </div>
+      <p class="note">
+        Шаг роя d = 68 px. Соты раскраски Избелла имеют диаметр d, поэтому одноцветные соты разнесены не меньше чем на 1,29·d.
+        Ошибка позиционирования расходует этот запас: при 0,15·d (10 px) гарантия падает до 1,0·d.
+      </p>
+    </div>
+
+    <div class="card">
+      <h2>Что слышит приёмник: <span id="sel-id" style="color:#38bdf8;">Дрон #1</span></h2>
+      <p class="panel-text">
+        Собственный тон вырезан (ANC). Высота столбца — сумма мощностей слышимых соседей на канале плюс фоновый шум.
+        Канал k — величина расщепления ±Δf<sub>k</sub>; подпись канала — биения 2Δf<sub>k</sub>.
+      </p>
+      <canvas id="spectrum" width="288" height="155"></canvas>
+      <div class="legend" id="ch-legend"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+const NUM_DRONES = 28;
+const TARGET_DIST = 68;            // d: диаметр соты и минимальный шаг роя, px
+const REST_LEN = TARGET_DIST * 1.10;   // равновесный шаг строя: больше соты, чтобы в ней не было двух дронов
+const SPRING_CUT = 1.2;            // пружины действуют только до 1,2·шага — иначе рой слипается
+const SPRING_K = 0.10;
+const HARD_K = 0.25;               // жёсткое ядро: минимальный шаг не меньше d
+const COHESION_K = 0.0025;         // слабое сцепление с центром слышимых соседей
+const COLORS = [
+  '#e63946', // 1
+  '#f4a261', // 2
+  '#e9c46a', // 3
+  '#2a9d8f', // 4
+  '#457b9d', // 5
+  '#8b5cf6', // 6
+  '#ec4899'  // 7
+];
+// ±Δf_k, Гц: как в статье — 5″ винт, 2 лопасти, 9000 об/мин (f₀ = 300 Гц), r = 0,2 → 60 Гц на 7 каналов
+const DELTAS = [8.6, 17.1, 25.7, 34.3, 42.9, 51.4, 60.0];
+const HEX_R = TARGET_DIST / 2;     // соты диаметром d: в соте не помещаются два дрона
+const SQ3 = Math.sqrt(3);
+
+const canvas = document.getElementById('sim');
+const ctx = canvas.getContext('2d');
+const specCanvas = document.getElementById('spectrum');
+const sctx = specCanvas.getContext('2d');
+const $ = id => document.getElementById(id);
+
+let W = 800, H = 560;
+let drones = [];
+let selectedId = 0;
+let dragDrone = null;
+let mode = 'pos';
+let hearRange = 145;
+let noiseFloor = 0.08;
+let posErr = 0;
+let confFactor = 1.29;
+let waveReachedCount = 0;
+const confHist = [];               // число конфликтов в каждом кадре (окно 300 кадров = 5 с)
+
+// ---------- позиционная 7-раскраска (соты Избелла) ----------
+// Точечно-ориентированные соты радиуса HEX_R (до вершины). Аксиальные координаты q, r;
+// цвет соты = (q + 3r) mod 7 — шесть соседей получают шесть разных цветов,
+// одноцветные соты отстоят на √7 шагов решётки центров, то есть не ближе 1,29·d точками.
+function hexColor(x, y) {          // x, y — относительно начала общей системы координат
+  const q = (SQ3 / 3 * x - y / 3) / HEX_R, r = (2 * y / 3) / HEX_R;
+  let cx = q, cy = -q - r, cz = r;
+  let rx = Math.round(cx), ry = Math.round(cy), rz = Math.round(cz);
+  const dx = Math.abs(rx - cx), dy = Math.abs(ry - cy), dz = Math.abs(rz - cz);
+  if (dx > dy && dx > dz) rx = -ry - rz; else if (dy > dz) ry = -rx - rz; else rz = -rx - ry;
+  return ((rx + 3 * rz) % 7 + 7) % 7;
+}
+const hexCenter = (q, r) => [W / 2 + SQ3 * HEX_R * (q + r / 2), H / 2 + 1.5 * HEX_R * r];
+const cellColor = (q, r) => ((q + 3 * r) % 7 + 7) % 7;
+
+// ---------- легенда ----------
+COLORS.forEach((c, idx) => {
+  const b = document.createElement('span');
+  b.className = 'badge';
+  b.style.background = c;
+  if (idx === 1 || idx === 2) b.style.color = '#0f172a';
+  b.textContent = `Кан.${idx + 1} (±${DELTAS[idx]} Гц)`;
+  $('ch-legend').appendChild(b);
+});
+
+// ---------- управление ----------
+$('mode').addEventListener('change', e => {
+  mode = e.target.value;
+  drones.forEach(d => { d.switchTimer = Math.floor(Math.random() * 25); });
+  $('st-mode').textContent = mode === 'pos' ? 'по позиции' : 'Listen-Before-Talk';
+});
+$('rng-hear').addEventListener('input', e => {
+  hearRange = parseInt(e.target.value, 10);
+  $('lbl-range').textContent = `${hearRange} px`;
+});
+$('rng-noise').addEventListener('input', e => {
+  const v = parseInt(e.target.value, 10);
+  noiseFloor = v / 100;
+  const label = v < 15 ? 'Слабый' : (v < 30 ? 'Средний' : 'Сильный');
+  $('lbl-noise').textContent = `${label} (${noiseFloor.toFixed(2)})`;
+});
+$('rng-perr').addEventListener('input', e => {
+  posErr = parseInt(e.target.value, 10);
+  $('lbl-perr').textContent = `${posErr} px (${(posErr / TARGET_DIST).toFixed(2)}·d)`;
+});
+$('rng-conf').addEventListener('input', e => {
+  confFactor = parseInt(e.target.value, 10) / 100;
+  $('lbl-conf').textContent = `${confFactor.toFixed(2).replace('.', ',')}·d ≈ ${Math.round(confFactor * TARGET_DIST)} px`;
+  $('lbl-conflicts').textContent = `Конфликты: сейчас · за 5 с (один канал ближе ${confFactor.toFixed(2).replace('.', ',')}·d):`;
+});
+
+function resize() {
+  const rect = canvas.parentElement.getBoundingClientRect();
+  W = rect.width;
+  H = rect.height;
+  canvas.width = W;
+  canvas.height = H;
+}
+window.addEventListener('resize', resize);
+resize();
+
+function initSwarm() {
+  drones = [];
+  const cx = W / 2, cy = H / 2;
+  for (let i = 0; i < NUM_DRONES; i++) {
+    const angle = (i / NUM_DRONES) * Math.PI * 2 + Math.random() * 0.4;
+    const rad = 40 + Math.random() * 140;
+    drones.push({
+      id: i,
+      x: cx + Math.cos(angle) * rad,
+      y: cy + Math.sin(angle) * rad,
+      vx: 0, vy: 0,
+      ch: 0,
+      switchTimer: Math.floor(Math.random() * 25),
+      waveState: 0,
+      refractory: 0,
+      lostSignal: false,
+      lostFrames: 0,
+      bearX: null, bearY: null,   // пеленг на самого громкого слышимого соседа
+      ex: 0, ey: 0,               // ошибка позиционирования (медленное блуждание)
+      recoverMode: '',
+      spectrum: new Array(7).fill(0)
+    });
+  }
+}
+
+function scatterDrones() {
+  const cx = W / 2, cy = H / 2;
+  drones.forEach(d => {
+    d.x = cx + (Math.random() - 0.5) * (W * 0.65);
+    d.y = cy + (Math.random() - 0.5) * (H * 0.65);
+    d.vx = 0; d.vy = 0;
+    d.waveState = 0; d.refractory = 0;
+    d.lostFrames = 0; d.recoverMode = '';
+  });
+}
+
+function triggerWave(sourceId = null) {
+  drones.forEach(d => { d.waveState = 0; d.refractory = 0; });
+  const start = sourceId !== null ? drones[sourceId] : drones[selectedId];
+  if (start) {
+    start.waveState = 28;
+    start.refractory = 95;
+    waveReachedCount = 1;
+    $('st-wave').textContent = `1 / ${NUM_DRONES}`;
+  }
+}
+
+function pullOutOne() {
+  const t = drones[selectedId] || drones[0];
+  const ang = Math.atan2(t.y - H / 2, t.x - W / 2) + (Math.random() - 0.5) * 0.6;
+  t.x = Math.min(W - 45, Math.max(45, t.x + Math.cos(ang) * 270));
+  t.y = Math.min(H - 45, Math.max(45, t.y + Math.sin(ang) * 270));
+  t.vx = 0; t.vy = 0;
+}
+
+// ---------- мышь ----------
+canvas.addEventListener('mousedown', e => {
+  const rect = canvas.getBoundingClientRect();
+  const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+  for (const d of drones) {
+    if (Math.hypot(d.x - mx, d.y - my) < 18) {
+      dragDrone = d;
+      selectedId = d.id;
+      break;
+    }
+  }
+});
+window.addEventListener('mousemove', e => {
+  if (!dragDrone) return;
+  const rect = canvas.getBoundingClientRect();
+  dragDrone.x = Math.max(24, Math.min(W - 24, e.clientX - rect.left));
+  dragDrone.y = Math.max(24, Math.min(H - 24, e.clientY - rect.top));
+  dragDrone.vx = 0; dragDrone.vy = 0;
+});
+window.addEventListener('mouseup', () => { dragDrone = null; });
+
+function connectivityShare(heard) {
+  const seen = new Array(NUM_DRONES).fill(false);
+  let best = 0;
+  for (let s = 0; s < NUM_DRONES; s++) {
+    if (seen[s]) continue;
+    let size = 0;
+    const stack = [s]; seen[s] = true;
+    while (stack.length) {
+      const u = stack.pop(); size++;
+      for (let v = 0; v < NUM_DRONES; v++) {
+        if (!seen[v] && (heard[u][v] || heard[v][u])) { seen[v] = true; stack.push(v); }
+      }
+    }
+    best = Math.max(best, size);
+  }
+  return best / NUM_DRONES;
+}
+
+// ---------- физика ----------
+function stepPhysics() {
+  const heard = Array.from({ length: NUM_DRONES }, () => new Array(NUM_DRONES).fill(false));
+  const confDist = TARGET_DIST * confFactor;
+  let hearCount = 0, bearingRecovery = 0, globalRecovery = 0;
+
+  let centX = 0, centY = 0;
+  drones.forEach(d => { centX += d.x; centY += d.y; });
+  centX /= NUM_DRONES; centY /= NUM_DRONES;
+
+  for (const a of drones) {
+    a.spectrum.fill(0);
+    for (let c = 0; c < 7; c++) a.spectrum[c] += noiseFloor * Math.random() * 0.5;
+
+    let fx = 0, fy = 0;
+    let heardN = 0, sameChPower = 0, loudestPow = 0, loudestB = null, cohX = 0, cohY = 0;
+
+    for (const b of drones) {
+      if (b === a) continue;
+      const dx = b.x - a.x, dy = b.y - a.y;
+      const dist = Math.max(12, Math.hypot(dx, dy));
+      const power = (TARGET_DIST * TARGET_DIST) / (dist * dist);   // 1/r², нормировано на шаг d
+
+      // слышимость: в пределах дальности и выше фона (порог флуктуирует)
+      if (dist > hearRange || power <= noiseFloor * (0.7 + 0.6 * Math.random())) continue;
+      heard[a.id][b.id] = true;
+      heardN++;
+      cohX += b.x; cohY += b.y;
+      a.spectrum[b.ch] += power;
+      if (b.ch === a.ch) sameChPower += power;
+      if (power > loudestPow) { loudestPow = power; loudestB = b; }
+
+      // строй: жёсткое ядро — не ближе шага d (посылка теоремы), пружина до 1,2·шага
+      const ux = dx / dist, uy = dy / dist;
+      if (dist < TARGET_DIST) {
+        const core = (TARGET_DIST - dist) * HARD_K;
+        fx -= ux * core;
+        fy -= uy * core;
+      }
+      if (dist < REST_LEN * SPRING_CUT) {
+        const diff = dist - REST_LEN;
+        fx += ux * diff * SPRING_K;
+        fy += uy * diff * SPRING_K;
+      }
+
+      // ретрансляция волны
+      if (b.waveState > 10 && b.waveState < 22 && a.refractory === 0 && power > noiseFloor * 1.6) {
+        a.waveState = 28;
+        a.refractory = 95;
+        waveReachedCount++;
+        $('st-wave').textContent = `${waveReachedCount} / ${NUM_DRONES}`;
+      }
+    }
+
+    // потеря сигнала и возврат
+    if (heardN > 0) {
+      a.lostSignal = false;
+      a.lostFrames = 0;
+      a.recoverMode = '';
+      const dx = loudestB.x - a.x, dy = loudestB.y - a.y, dd = Math.max(1, Math.hypot(dx, dy));
+      a.bearX = dx / dd; a.bearY = dy / dd;          // всё, что помнит дрон: пеленг
+      hearCount++;
+      // слабое сцепление: тянуться к центру слышимых соседей
+      fx += (cohX / heardN - a.x) * COHESION_K;
+      fy += (cohY / heardN - a.y) * COHESION_K;
+    } else {
+      a.lostSignal = true;
+      a.lostFrames++;
+      if (a.lostFrames <= 240 && a.bearX !== null) {
+        fx += a.bearX * 1.4; fy += a.bearY * 1.4;     // 4 с — по последнему пеленгу
+        a.recoverMode = 'bearing'; bearingRecovery++;
+      } else {
+        const dx = centX - a.x, dy = centY - a.y, dd = Math.max(1, Math.hypot(dx, dy));
+        fx += dx / dd * 1.4; fy += dy / dd * 1.4;     // дальше — резерв через общую систему координат
+        a.recoverMode = 'global'; globalRecovery++;
+      }
+    }
+
+    // мягкое удержание в кадре
+    fx += (W / 2 - a.x) * 0.0008;
+    fy += (H / 2 - a.y) * 0.0008;
+
+    if (mode === 'pos') {
+      // канал = цвет соты, в которой дрон думает, что находится
+      a.ex += (Math.random() - 0.5) * 1.2;
+      a.ey += (Math.random() - 0.5) * 1.2;
+      const e = Math.hypot(a.ex, a.ey);
+      if (e > posErr) { a.ex *= posErr / e; a.ey *= posErr / e; }
+      a.ch = hexColor(a.x + a.ex - W / 2, a.y + a.ey - H / 2);
+    } else if (a.switchTimer > 0) {
+      a.switchTimer--;
+    } else if (sameChPower > 0.38) {
+      let bestCh = a.ch, minPow = Infinity;
+      for (let c = 0; c < 7; c++) {
+        const p = a.spectrum[c] + Math.random() * 0.04;
+        if (p < minPow) { minPow = p; bestCh = c; }
+      }
+      a.ch = bestCh;
+      a.switchTimer = 14 + Math.floor(Math.random() * 18);
+    }
+
+    if (dragDrone !== a) {
+      a.vx = (a.vx + fx) * 0.82;
+      a.vy = (a.vy + fy) * 0.82;
+      a.x = Math.max(24, Math.min(W - 24, a.x + a.vx));
+      a.y = Math.max(24, Math.min(H - 24, a.y + a.vy));
+    }
+    if (a.waveState > 0) a.waveState--;
+    if (a.refractory > 0) a.refractory--;
+  }
+
+  // конфликты: один канал ближе радиуса конфликта (слышимость не обязательна)
+  let conflicts = 0;
+  for (let i = 0; i < NUM_DRONES; i++) for (let j = i + 1; j < NUM_DRONES; j++) {
+    if (drones[i].ch !== drones[j].ch) continue;
+    if (Math.hypot(drones[i].x - drones[j].x, drones[i].y - drones[j].y) < confDist) conflicts++;
+  }
+  const share = connectivityShare(heard);
+
+  // конфликты мигают (ошибка позиционирования, LBT), поэтому показываем ещё сумму за последние 5 с
+  confHist.push(conflicts);
+  if (confHist.length > 300) confHist.shift();
+  const conf5 = confHist.reduce((s, v) => s + v, 0);
+  const cEl = $('st-conflicts');
+  cEl.textContent = `${conflicts} · за 5 с: ${conf5}`;
+  cEl.className = 'stat-val ' + (conf5 === 0 ? '' : (conf5 < 300 ? 'warn' : 'bad'));
+  $('st-hear').textContent = `${hearCount} / ${NUM_DRONES}`;
+  $('st-hear').className = 'stat-val ' + (hearCount === NUM_DRONES ? '' : 'warn');
+  const sEl = $('st-conn');
+  sEl.textContent = `${Math.round(share * 100)}%`;
+  sEl.className = 'stat-val ' + (share === 1 ? '' : (share >= 0.9 ? 'warn' : 'bad'));
+  $('st-recover').textContent = (bearingRecovery + globalRecovery) === 0 ? '—'
+    : `пеленг ${bearingRecovery} · общая система ${globalRecovery}`;
+  $('st-recover').className = 'stat-val ' + ((bearingRecovery + globalRecovery) === 0 ? '' : 'warn');
+}
+
+// ---------- отрисовка ----------
+function drawHexGrid() {
+  const rMin = Math.floor(-(H / 2 + HEX_R) / (1.5 * HEX_R)) - 1, rMax = -rMin;
+  for (let r = rMin; r <= rMax; r++) {
+    const [cx0] = hexCenter(0, r);
+    const qMin = Math.floor((-W / 2 - HEX_R - (cx0 - W / 2)) / (SQ3 * HEX_R)) - 1;
+    const qMax = Math.ceil((W / 2 + HEX_R - (cx0 - W / 2)) / (SQ3 * HEX_R)) + 1;
+    for (let q = qMin; q <= qMax; q++) {
+      const [x, y] = hexCenter(q, r);
+      if (x < -HEX_R || x > W + HEX_R || y < -HEX_R || y > H + HEX_R) continue;
+      const c = COLORS[cellColor(q, r)];
+      ctx.beginPath();
+      for (let k = 0; k < 6; k++) {
+        const ang = Math.PI / 3 * k - Math.PI / 2;
+        const px = x + HEX_R * Math.cos(ang), py = y + HEX_R * Math.sin(ang);
+        if (k === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.fillStyle = c + '1f';           // ~12% непрозрачности
+      ctx.fill();
+      ctx.strokeStyle = c + '55';         // ~33%
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+  }
+}
+
+function drawSim() {
+  ctx.clearRect(0, 0, W, H);
+  if (mode === 'pos') drawHexGrid();
+
+  // акустические связи
+  for (let i = 0; i < NUM_DRONES; i++) {
+    for (let j = i + 1; j < NUM_DRONES; j++) {
+      const a = drones[i], b = drones[j];
+      const dist = Math.hypot(b.x - a.x, b.y - a.y);
+      if (dist > hearRange) continue;
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      if (a.ch === b.ch && dist < TARGET_DIST * confFactor) {
+        ctx.strokeStyle = 'rgba(244, 63, 94, 0.75)';
+        ctx.lineWidth = 2.2;
+      } else {
+        const alpha = Math.max(0.08, 0.42 * (1 - dist / hearRange));
+        ctx.strokeStyle = `rgba(148, 163, 184, ${alpha.toFixed(2)})`;
+        ctx.lineWidth = 1.2;
+      }
+      ctx.stroke();
+    }
+  }
+
+  // дальность слышимости выбранного дрона
+  const sel = drones[selectedId];
+  if (sel) {
+    ctx.beginPath();
+    ctx.arc(sel.x, sel.y, hearRange, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.25)';
+    ctx.setLineDash([5, 5]);
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  for (const d of drones) {
+    if (d.waveState > 0) {
+      const prog = 1 - d.waveState / 28;
+      ctx.beginPath();
+      ctx.arc(d.x, d.y, 14 + prog * 42, 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(251, 113, 133, ${(1 - prog) * 0.85})`;
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+    }
+    if (d.lostSignal) {
+      ctx.beginPath();
+      ctx.arc(d.x, d.y, 20, 0, Math.PI * 2);
+      ctx.strokeStyle = '#f43f5e';
+      ctx.setLineDash([3, 3]);
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#f43f5e';
+      ctx.font = 'bold 10px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(d.recoverMode === 'bearing' ? 'пеленг' : 'общ. система', d.x, d.y - 26);
+    }
+    ctx.beginPath();
+    ctx.arc(d.x, d.y, d.id === selectedId ? 15 : 13, 0, Math.PI * 2);
+    ctx.fillStyle = COLORS[d.ch];
+    ctx.fill();
+    ctx.lineWidth = d.id === selectedId ? 3 : 1.5;
+    ctx.strokeStyle = d.id === selectedId ? '#ffffff' : '#0f172a';
+    ctx.stroke();
+    ctx.fillStyle = (d.ch === 1 || d.ch === 2) ? '#0f172a' : '#ffffff';
+    ctx.font = 'bold 11px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(String(d.ch + 1), d.x, d.y);
+  }
+}
+
+function drawSpectrum() {
+  const sw = specCanvas.width, sh = specCanvas.height;
+  sctx.clearRect(0, 0, sw, sh);
+  const sel = drones[selectedId];
+  if (!sel) return;
+  $('sel-id').textContent = `Дрон #${sel.id + 1}, канал ${sel.ch + 1}`;
+
+  const baseY = sh - 22, maxH = sh - 42;
+  const line = (val, color, label) => {
+    const y = baseY - Math.min(1.15, val) * maxH;
+    sctx.beginPath(); sctx.moveTo(10, y); sctx.lineTo(sw - 10, y);
+    sctx.strokeStyle = color; sctx.setLineDash([4, 4]); sctx.lineWidth = 1.2; sctx.stroke(); sctx.setLineDash([]);
+    sctx.fillStyle = color; sctx.font = '9px system-ui, sans-serif'; sctx.textAlign = 'right';
+    sctx.fillText(label, sw - 12, y - 3);
+  };
+  line(noiseFloor * 1.6, '#fda4af', 'порог команды');
+  if (noiseFloor * 0.25 > 0.02) line(noiseFloor * 0.25, '#94a3b8', 'фон');
+
+  const barW = 26, gap = (sw - 20 - barW * 7) / 6;
+  for (let c = 0; c < 7; c++) {
+    const x = 10 + c * (barW + gap);
+    const val = Math.min(1.15, sel.spectrum[c]);
+    const h = val * maxH;
+    if (c === sel.ch) {
+      sctx.strokeStyle = COLORS[c];
+      sctx.setLineDash([3, 2]);
+      sctx.strokeRect(x, baseY - maxH * 0.75, barW, maxH * 0.75);
+      sctx.setLineDash([]);
+      sctx.fillStyle = '#94a3b8';
+      sctx.font = '9px system-ui, sans-serif';
+      sctx.textAlign = 'center';
+      sctx.fillText('ANC', x + barW / 2, baseY - maxH * 0.38);
+    }
+    if (h > 1) {
+      sctx.fillStyle = COLORS[c];
+      sctx.fillRect(x, baseY - h, barW, h);
+    }
+    sctx.fillStyle = '#cbd5e1';
+    sctx.font = 'bold 11px system-ui, sans-serif';
+    sctx.textAlign = 'center';
+    sctx.fillText(String(c + 1), x + barW / 2, sh - 7);
+  }
+}
+
+function loop() {
+  stepPhysics();
+  drawSim();
+  drawSpectrum();
+  requestAnimationFrame(loop);
+}
+
+initSwarm();
+loop();
+</script>
+</body>
+</html>
